@@ -128,5 +128,20 @@
     }
     requestAnimationFrame((n) => { last = n; frame(n); });
   }
-  if (document.readyState === "complete") begin(); else addEventListener("load", begin);
+  // It only appears where nobody is looking: the bottom edge must be below the
+  // viewport, past the height of a full loop. Short pages that fit on screen never get it.
+  function hidden() {
+    size();
+    return scrollY + innerHeight < H - (BODY / 2 + 2 * R);
+  }
+  function wait() {
+    if (hidden()) return begin();
+    const check = () => {
+      if (!hidden()) return;
+      removeEventListener("scroll", check); removeEventListener("resize", check);
+      begin();
+    };
+    addEventListener("scroll", check, { passive: true }); addEventListener("resize", check);
+  }
+  if (document.readyState === "complete") wait(); else addEventListener("load", wait);
 })();
