@@ -175,7 +175,7 @@
       }
 
       if (hold && !hold.s.el) hold = null;
-      if (hold && now - hold.at >= 300) hold.s.swell += dt * (0.4 + hold.s.swell * 1.2);
+      if (hold && now - hold.at >= 300) hold.s.swell += dt * (0.8 + hold.s.swell * 2.4);
       segs.forEach((s, i) => {
         if (!s.el) return;
         if (!(hold && hold.s === s)) s.swell = Math.max(0, s.swell - dt * 2.5);
