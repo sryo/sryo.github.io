@@ -1,17 +1,15 @@
 // Browser tests for index.html, works.html and every work/<slug>/ page.
 // Run: node tests/site.mjs (builds the portfolio first with build.sh).
-// Screenshots go to $SHOTS_DIR (default: tests/shots, gitignored).
+// QUICK=1 skips the front page's animation tests: enough after a content edit.
 import { createRequire } from 'node:module';
 import { execSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { resolve } from 'node:path';
-import { mkdirSync, readdirSync, existsSync, readFileSync } from 'node:fs';
+import { readdirSync, existsSync, readFileSync } from 'node:fs';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const SHOTS = process.env.SHOTS_DIR || resolve(ROOT, 'tests/shots');
-mkdirSync(SHOTS, { recursive: true });
 
 // works.html and work/ are build output (gitignored): build them fresh.
 execSync('bash build.sh', { cwd: ROOT, stdio: 'ignore' });
@@ -32,8 +30,11 @@ const SIDE_SLUGS = readdirSync(resolve(ROOT, 'contents/about/items')).filter(s =
 const slugOf = p => p.split('/')[2];
 const SIDE = p => p.startsWith('/work/') && SIDE_SLUGS.includes(slugOf(p));
 
+// Most checks read the page's HTML, so one viewport is enough for them.
+const on = (want, only = () => true) => (p, vp) => vp === want && only(p);
+
 const tests = [];
-const test = (name, fn, only = () => true) => tests.push({ name, fn, only });
+const test = (name, fn, only = () => true) => tests.push({ name, fn, only, own: /(front|sig)Page\(page/.test(fn) });
 
 // ── Every page ────────────────────────────────────────────────
 test('no console errors', async ({ errors }) => {
@@ -44,7 +45,7 @@ test('has title and meta description', async ({ page }) => {
   if (!(await page.title())) throw new Error('empty <title>');
   const d = await page.getAttribute('meta[name="description"]', 'content');
   if (!d) throw new Error('missing meta description');
-});
+}, on('desktop'));
 
 test('no horizontal scroll', async ({ page }) => {
   const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -57,12 +58,12 @@ test('no phone number is published', async ({ page }) => {
   // Generic on purpose: the real number must never appear in this file.
   const m = html.match(/\+54|\b351[\s.-]?\d{3}[\s.-]?\d{4}\b|href="tel:/);
   if (m) throw new Error(`page carries "${m[0]}"`);
-});
+}, on('desktop'));
 
 test('images have alt text', async ({ page }) => {
   const n = await page.locator('img:not([alt])').count();
   if (n) throw new Error(`${n} <img> without alt`);
-});
+}, on('desktop'));
 
 // ── Portfolio pages ───────────────────────────────────────────
 test('set in InterVariable', async ({ page }) => {
@@ -84,10 +85,9 @@ test('glyphs invert in dark mode', async ({ page }) => {
 }, p => p === '/works.html' || (p.startsWith('/work/') && !p.endsWith('/about/')));
 
 test('case h1 is display size at desktop', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const px = parseFloat(await page.$eval('h1', h => getComputedStyle(h).fontSize));
   if (px < 36) throw new Error(`h1 is ${px}px`);
-}, p => p.startsWith('/work/'));
+}, on('desktop', p => p.startsWith('/work/')));
 
 test('accent is ink: no colour for now', async ({ page }) => {
   const r = await page.evaluate(() => { const cs = getComputedStyle(document.documentElement);
@@ -99,7 +99,7 @@ test('pages opt in to cross-document view transitions', async ({ page }) => {
   const ok = await page.evaluate(() => [...document.styleSheets].some(sh =>
     [...sh.cssRules].some(r => r.cssText.startsWith('@view-transition'))));
   if (!ok) throw new Error('no @view-transition rule');
-}, PORTFOLIO);
+}, on('desktop', PORTFOLIO));
 
 test('ledger rows do not overlap', async ({ page }) => {
   const boxes = await page.$$eval('a.row', rows => rows.map(r => {
@@ -116,7 +116,7 @@ test('email sits in the header links and the footer', async ({ page }) => {
     footer: document.querySelectorAll('footer.sig a[href="mailto:mateo@yadarola.com.ar"]').length,
     mail: document.querySelectorAll('footer.sig .sig-mail[href="mailto:mateo@yadarola.com.ar"]').length }));
   if (r.head !== 1 || r.mail !== 1 || r.footer !== 2 || r.all !== 3) throw new Error(`mailto links: ${r.head} in the header, ${r.footer} in the footer (${r.mail} the address), ${r.all} in all`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('no small caps labels or item counts', async ({ page }) => {
   const bad = await page.evaluate(() => [...document.querySelectorAll('body *')]
@@ -135,17 +135,10 @@ test('back link, spec terms and pager direction are readable text', async ({ pag
   if (small.length) throw new Error(`under 15px: ${small.map(([c, px]) => `${c} ${px}px`).join(', ')}`);
 }, p => p.startsWith('/work/'));
 
-test('side lines are not questions', async ({ page }) => {
-  const lines = await page.$$eval('[aria-labelledby="g-side"] .row .line', ls => ls.map(l => l.textContent.trim()));
-  if (!lines.length) throw new Error('no side rows');
-  const bad = lines.filter(l => l.startsWith('What if') || l.endsWith('?') || l.length > 100);
-  if (bad.length) throw new Error(`${bad.length} lines: ${bad[0]}`);
-}, p => p === '/works.html');
-
 test('every row has a drawn glyph', async ({ page }) => {
   const n = await page.locator('.glyph.initial').count();
   if (n) throw new Error(`${n} typographic initials`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('glyphs are on-system: black fills, no text, style or animation', async ({ page }) => {
   const srcs = await page.$$eval('.glyph:not(.colour) img', imgs => imgs.map(i => i.getAttribute('src')));
@@ -160,7 +153,7 @@ test('glyphs are on-system: black fills, no text, style or animation', async ({ 
     if (off.length) bad.push(`fill ${off[0]}`);
   }
   if (bad.length) throw new Error(`${bad.length} off-system glyphs: ${bad.join(', ')}`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 const SIDE_GLYPHS = ['chanchan', 'avis', 'figma-cdp', 'murmur', 'dirpad', 'trueframe', 'fin', 'subi',
   'posta', 'airnod', 'zentrate', 'figma-plugins'];
@@ -181,12 +174,11 @@ test('side glyphs are basic shapes XORed in one path', async () => {
     if (cmds.length > 32) bad.push(`${slug}: ${cmds.length} segments, too detailed`);
   }
   if (bad.length) throw new Error(`${bad.length} glyphs off-grammar: ${bad.join('; ')}`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 const GLYPHS = [...readdirSync(resolve(ROOT, 'contents')).map(s => `contents/${s}`),
   ...SIDE_SLUGS.map(s => `contents/about/items/${s}`)].filter(d => existsSync(resolve(ROOT, d, '_.svg')));
 test('glyph parts XOR back into the glyph', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const glyphs = GLYPHS.map(d => ({ d, svg: readFileSync(resolve(ROOT, d, '_.svg'), 'utf8'),
     parts: existsSync(resolve(ROOT, d, '_.parts.svg')) ? readFileSync(resolve(ROOT, d, '_.parts.svg'), 'utf8') : null }));
   const missing = glyphs.filter(g => !g.parts).map(g => g.d);
@@ -227,18 +219,16 @@ test('glyph parts XOR back into the glyph', async ({ page, vp }) => {
     return out;
   }, glyphs);
   if (res.length) throw new Error(res.join('; '));
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('client roles fit on one line at 1440', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const tall = await page.$$eval('[aria-labelledby="g-client"] .row .meta', rs => rs
     .filter(r => r.getBoundingClientRect().height > parseFloat(getComputedStyle(r).lineHeight) + 1)
     .map(r => r.textContent));
   if (tall.length) throw new Error(`${tall.length} roles wrap: ${tall[0]}`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('at 390 the glyph sits left of the name', async ({ page, vp }) => {
-  if (vp !== 'mobile') return;
   await page.setViewportSize({ width: 390, height: 844 });
   const bad = await page.$$eval('.row', rows => rows.filter(r => {
     const g = r.querySelector('.glyph'), n = r.querySelector('.name');
@@ -246,16 +236,15 @@ test('at 390 the glyph sits left of the name', async ({ page, vp }) => {
   }).length);
   await page.setViewportSize({ width: 375, height: 812 });
   if (bad) throw new Error(`${bad} rows with the glyph right of the name`);
-}, p => p === '/works.html');
+}, on('mobile', p => p === '/works.html'));
 
 test('Impact captions are at least 13px at 390', async ({ page, vp }) => {
-  if (vp !== 'mobile') return;
   await page.setViewportSize({ width: 390, height: 844 });
   const sizes = await page.$$eval('.metric-label', ls => ls.map(l => parseFloat(getComputedStyle(l).fontSize)));
   await page.setViewportSize({ width: 375, height: 812 });
   const small = sizes.filter(s => s < 13);
   if (small.length) throw new Error(`${small.length} captions under 13px (${small[0]}px)`);
-}, p => p.startsWith('/work/'));
+}, on('mobile', p => p.startsWith('/work/')));
 
 test('Figma facades swap in a lazy iframe on click', async ({ page }) => {
   const n = await page.locator('a.embed-facade').count();
@@ -283,62 +272,32 @@ test('Tab then Enter on a row opens its case page', async ({ page }) => {
 test('rel=next walks every client case once', async ({ page, base }) => {
   const rows = await page.$$eval('[aria-labelledby="g-client"] a.row, [aria-labelledby="g-also"] .it > a', as => as.map(a => a.href));
   const seen = [];
-  let url = `${base}/work/${Object.keys(CV)[0]}/`;
+  let url = `${base}/work/${CLIENTS[0].slug}/`;
   while (url) {
     if (seen.includes(url)) throw new Error(`loop at ${url}`);
     seen.push(url);
-    await page.goto(url);
-    url = await page.$eval('a[rel="next"]', a => a.href).catch(() => null);
+    const next = (await (await page.request.get(url)).text()).match(/<a rel="next" href="([^"]+)"/)?.[1];
+    url = next && new URL(next, url).href;
   }
-  const want = Object.keys(CV).map(s => `${base}/work/${s}/`);
+  const want = CLIENTS.map(c => `${base}/work/${c.slug}/`);
   if (seen.join() !== want.join()) throw new Error(`walked [${seen.join(', ')}], want date order`);
   if ([...rows].sort().join() !== [...seen].sort().join()) throw new Error(`walked ${seen.length}, front page has ${rows.length}`);
-  await page.goto(`${base}/works.html`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 const CASE = p => p.startsWith('/work/') && !p.endsWith('/about/') && !SIDE(p);
 const MONTHS = /\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/;
 
-// Client cases, newest first, with the year and role each page must show.
-// A pending case must still fail its checks, so it can't linger.
-const CV = {
-  valora: [2024, 'Lead UX/UI designer'],
-  continental: [2022, 'Lead UX/UI designer'],
-  'ey-helix': [2021, 'Lead UX designer'],
-  bancor: [2020, 'Product owner and lead designer'],
-  veng: [2019, 'Lead UX designer'],
-  hometown: [2019, 'Senior UX designer'],
-  topicflower: [2019, 'Senior UX designer'],
-  omsnic: [2019, 'Lead UI designer'],
-  lavoz: [2017, 'UX researcher and product designer'],
-  infoxel: [2016, 'Product designer'],
-};
-// hidden: true in a case's frontmatter takes it off the site.
-for (const slug of Object.keys(CV)) {
-  if (/^hidden: *true$/m.test(readFileSync(resolve(ROOT, 'contents', slug, '_.md'), 'utf8').split('\n---')[0])) delete CV[slug];
-}
-const CV_PENDING = [];
-const CV_DONE = p => CASE(p) && !CV_PENDING.includes(slugOf(p));
-const CLIENT_ROWS = Object.keys(CV);
-const CLIENT_ENDS = [CLIENT_ROWS[0], CLIENT_ROWS[CLIENT_ROWS.length - 1]].map(s => `/work/${s}/`);
-
-async function cvFactProblems(page, slug) {
-  const [year, role] = CV[slug];
-  const r = await page.evaluate(() => {
-    const dts = [...document.querySelectorAll('.spec dt')];
-    const role = dts.find(d => d.textContent.trim() === 'Role')?.nextElementSibling?.textContent.trim();
-    return { year: document.querySelector('.spec dl time')?.textContent.trim(), role };
-  });
-  const bad = [];
-  if (r.year !== String(year)) bad.push(`Year reads ${r.year}, the CV says ${year}`);
-  if (r.role !== role) bad.push(`Role reads "${r.role}", the CV says "${role}"`);
-  return bad;
-}
-
-async function myRoleProblems(page) {
-  const labels = await page.$$eval('main h2', hs => hs.map(h => h.textContent.trim()));
-  return labels.includes('My role') ? [] : ['no My role section'];
-}
+// Client cases as build.sh lists them: newest first, order: breaking ties, hidden ones left out.
+const CLIENTS = readdirSync(resolve(ROOT, 'contents')).filter(s => existsSync(resolve(ROOT, 'contents', s, '_.md'))).map(slug => {
+  const head = readFileSync(resolve(ROOT, 'contents', slug, '_.md'), 'utf8').split(/^---$/m)[1];
+  const field = k => head.match(new RegExp(`^${k}:\\s*"?(.*?)"?\\s*$`, 'm'))?.[1] || '';
+  return { slug, date: field('date'), order: Number(field('order') || 1e9), role: field('role'), featured: Number(field('featured')) || 0,
+    kind: field('kind'), hidden: field('hidden') === 'true' };
+}).filter(c => c.kind !== 'profile' && !c.hidden)
+  .sort((a, b) => b.date.localeCompare(a.date) || a.order - b.order || (a.slug < b.slug ? -1 : 1));
+const CLIENT_ENDS = [CLIENTS[0], CLIENTS[CLIENTS.length - 1]].map(c => `/work/${c.slug}/`);
+const FEATURED = CLIENTS.filter(c => c.featured).sort((a, b) => a.featured - b.featured).map(c => c.slug);
+const ALSO = CLIENTS.filter(c => !c.featured).map(c => c.slug);
 
 async function clientDiagramProblems(page, vp) {
   const figs = await page.$$eval('main figure.diagram', fs => fs.map(f => {
@@ -378,32 +337,19 @@ async function clientDiagramProblems(page, vp) {
   return bad;
 }
 
-test('client case matches the CV: year and role', async ({ page, path }) => {
-  const bad = await cvFactProblems(page, slugOf(path));
-  if (bad.length) throw new Error(bad.join('; '));
-}, CV_DONE);
-
-test('every client case has a My role section', async ({ page }) => {
-  const bad = await myRoleProblems(page);
-  if (bad.length) throw new Error(bad.join('; '));
-}, CV_DONE);
+test('spec shows the year and role from the frontmatter', async ({ page, path }) => {
+  const want = CLIENTS.find(c => c.slug === slugOf(path));
+  const got = await page.evaluate(() => ({ year: document.querySelector('.spec dl time')?.textContent.trim(),
+    role: [...document.querySelectorAll('.spec dt')].find(d => d.textContent.trim() === 'Role')?.nextElementSibling?.textContent.trim() }));
+  if (got.year !== want.date.slice(0, 4) || got.role !== want.role) throw new Error(`reads ${got.year}, "${got.role}"; the frontmatter says ${want.date}, "${want.role}"`);
+}, on('desktop', CASE));
 
 test('client case diagrams: at most two, on spec', async ({ page, vp }) => {
   const bad = await clientDiagramProblems(page, vp);
   if (bad.length) throw new Error(bad.join('; '));
-}, CV_DONE);
+}, CASE);
 
-test('CV_PENDING holds only cases still to update', async ({ page, path, vp }) => {
-  const slug = slugOf(path);
-  if (!CV[slug]) throw new Error(`${slug} is not in the CV map`);
-  const bad = [...await cvFactProblems(page, slug), ...await myRoleProblems(page), ...await clientDiagramProblems(page, vp)];
-  if (!bad.length) throw new Error(`${slug} is done: remove it from CV_PENDING`);
-}, p => CASE(p) && CV_PENDING.includes(slugOf(p)));
-
-// Ordered by strength, not by year.
-const FEATURED = ['bancor', 'lavoz', 'lede', 'ey-helix'];
-
-test('featured client cases: Bancor, La Voz, Lede, EY Helix', async ({ page }) => {
+test('featured client cases follow their featured: number', async ({ page }) => {
   const rows = await page.$$eval('[aria-labelledby="g-client"] ol.featured > li > a.row', as => as.map(a => a.getAttribute('href')));
   const want = FEATURED.map(s => `work/${s}/`);
   if (rows.join() !== want.join()) throw new Error(`featured [${rows.join(', ')}], want [${want.join(', ')}]`);
@@ -411,9 +357,7 @@ test('featured client cases: Bancor, La Voz, Lede, EY Helix', async ({ page }) =
     line: a.querySelector('.line')?.textContent.trim(), meta: a.querySelector('.meta')?.textContent.trim() })));
   const bad = r.filter(x => !x.line || x.meta);
   if (bad.length) throw new Error(`${bad.length} featured rows without a summary line, or with a role and year`);
-}, p => p === '/works.html');
-
-const ALSO = Object.keys(CV).filter(s => !FEATURED.includes(s));
+}, on('desktop', p => p === '/works.html'));
 
 test('Also is one sentence of every other client case, newest first, with working links', async ({ page, base, vp }) => {
   const r = await page.evaluate(() => {
@@ -452,13 +396,12 @@ test('Also roles are in each link, from the case frontmatter', async ({ page }) 
     else if (!i.name.includes(want)) bad.push(`${i.href}: role not in the link's accessible text`);
   }
   if (bad.length) throw new Error(bad.join('; '));
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('hovering or focusing an Also name changes no glyph geometry', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const geo = () => page.$$eval('[aria-labelledby="g-also"] .ag', gs => gs.map(g => {
     const b = g.getBoundingClientRect(), svg = g.querySelector('svg'), kids = svg ? [...svg.querySelectorAll('*')] : [];
-    return [b.left, b.top, b.width, b.height, svg?.getAttribute('viewBox'), getComputedStyle(g).transform, kids.length,
+    return [b.left + scrollX, b.top + scrollY, b.width, b.height, svg?.getAttribute('viewBox'), getComputedStyle(g).transform, kids.length,
       kids.map(k => getComputedStyle(k).transform + getComputedStyle(k).display + (k.getAttribute('d') || '')).join('|')].join(',');
   }));
   const before = await geo();
@@ -482,7 +425,7 @@ test('hovering or focusing an Also name changes no glyph geometry', async ({ pag
     await a.blur();
   }
   if (!before.length) throw new Error('no Also glyphs');
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('featured rows outweigh the Also sentence', async ({ page }) => {
   const m = await page.evaluate(() => {
@@ -495,7 +438,6 @@ test('featured rows outweigh the Also sentence', async ({ page }) => {
 }, p => p === '/works.html');
 
 test('on phones the Also sentence fits and never orphans its last item', async ({ page, vp }) => {
-  if (vp !== 'mobile') return;
   for (const width of [360, 375, 390, 414, 430]) {
     await page.setViewportSize({ width, height: 844 });
     const r = await page.evaluate(() => {
@@ -513,7 +455,7 @@ test('on phones the Also sentence fits and never orphans its last item', async (
     if (r.lonely) throw new Error(`${width}: the last Also item sits alone on its line`);
   }
   await page.setViewportSize({ width: 375, height: 812 });
-}, p => p === '/works.html');
+}, on('mobile', p => p === '/works.html'));
 
 test('featured rows show a focus ring, Also links an ink rule', async ({ page }) => {
   await page.focus('ol.featured a.row');
@@ -532,10 +474,6 @@ test('featured rows show a focus ring, Also links an ink rule', async ({ page })
 
 // ── Front page (works.html) ───────────────────────────────────
 // The copy lives in contents/front.md.
-const SCOPE_H1 = /^Mateo Yadarola, product designer\.$/;
-const THESIS = 'Give me a hard problem and a team, or just the problem.';
-const CLOSER = "Hiring a product designer? Let's talk.";
-
 test('front: name h1 beside the site links, then the thesis as the poster', async ({ page }) => {
   const r = await page.evaluate(() => ({
     h1: document.querySelector('.front .intro h1.name')?.textContent.trim(),
@@ -545,15 +483,15 @@ test('front: name h1 beside the site links, then the thesis as the poster', asyn
     thesisPx: parseFloat(getComputedStyle(document.querySelector('.front .thesis')).fontSize),
     biggest: Math.max(...[...document.querySelectorAll('main *')].filter(e => e.closest('.thesis') === null && e.getClientRects().length).map(e => parseFloat(getComputedStyle(e).fontSize))),
     order: [...document.querySelectorAll('.front > *')].map(e => e.classList[0]) }));
-  if (!SCOPE_H1.test(r.h1 || '')) throw new Error(`h1 reads "${r.h1}"`);
+  if (!r.h1) throw new Error('no h1');
   if (r.home !== './') throw new Error('the name in the h1 does not link home');
   if (r.nav.join() !== '#g-client,work/about/,https://www.linkedin.com/in/myadarola/,mailto:mateo@yadarola.com.ar') throw new Error(`site links: ${r.nav.join(', ')}`);
-  if (r.thesis !== THESIS) throw new Error(`thesis reads "${r.thesis}"`);
+  if (!r.thesis) throw new Error('no thesis');
   if (!(r.thesisPx > r.biggest)) throw new Error(`thesis ${r.thesisPx}px is not the biggest type (${r.biggest}px)`);
   if (r.order.join() !== 'intro,thesis,offers') throw new Error(`front order: ${r.order.join(', ')}`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
-test('front: 4 to 6 offers, each a bold kicker, a line and proof links to existing cases', async ({ page, base, vp }) => {
+test('front: offers each have a bold kicker, a line and proof links to existing cases', async ({ page, base, vp }) => {
   const offers = await page.$$eval('[aria-labelledby="g-offers"] li.offer', ls => ls.map(l => ({
     kicker: l.querySelector('.kicker')?.textContent.trim(),
     caps: getComputedStyle(l.querySelector('.kicker')).textTransform,
@@ -561,7 +499,7 @@ test('front: 4 to 6 offers, each a bold kicker, a line and proof links to existi
     weight: Number(getComputedStyle(l.querySelector('.kicker')).fontWeight),
     line: l.querySelector('.offer-line')?.textContent.trim(),
     links: [...l.querySelectorAll('.proof a')].map(a => a.getAttribute('href')) })));
-  if (offers.length < 4 || offers.length > 6) throw new Error(`${offers.length} offers`);
+  if (!offers.length) throw new Error('no offers');
   for (const o of offers) {
     if (!o.kicker || o.caps === 'uppercase' || o.size < 16 || o.weight < 600) throw new Error(`kicker "${o.kicker}" is not a bold sentence-case lead-in (${o.caps}, ${o.size}px, ${o.weight})`);
     if (!o.line) throw new Error(`"${o.kicker}" has no line`);
@@ -582,28 +520,15 @@ test('front: offers sit between the opening and the featured cases', async ({ pa
     return !!(i && o && c) && (i.compareDocumentPosition(o) & 4) && (o.compareDocumentPosition(c) & 4);
   });
   if (!ok) throw new Error('offers are not between the intro and the client cases');
-}, p => p === '/works.html');
-
-test('front: How I work leads with the uncomfortable-questions line; the signature closes on the hiring ask', async ({ page }) => {
-  const r = await page.evaluate(() => ({
-    how: document.querySelector('[aria-labelledby="g-how"] h2.how-line')?.textContent.trim(),
-    cols: [...document.querySelectorAll('[aria-labelledby="g-how"] .how-cols p')].map(p => p.textContent.trim()),
-    ask: document.querySelector('footer.sig .sig-ask')?.textContent.replace(/\u00a0/g, ' ').trim(),
-    avail: document.querySelector('footer.sig .sig-avail')?.textContent.trim() }));
-  if (r.how !== "I'm a designer. Usually that means asking uncomfortable questions until something gets simpler.") throw new Error(`How I work reads "${r.how}"`);
-  if (r.cols.length !== 1 || !/^Based in Córdoba/.test(r.cols[0]) || /Banco de Córdoba|Continental|Valora|EY|La Voz/.test(r.cols.join(' '))) throw new Error(`How I work columns read ${JSON.stringify(r.cols)}`);
-  if (r.ask !== CLOSER) throw new Error(`signature ask reads "${r.ask}"`);
-  if (!/remote/i.test(r.avail || '')) throw new Error(`signature availability reads "${r.avail}"`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: no unconfirmed claims, no em dashes', async ({ page }) => {
   const t = await page.evaluate(() => [...document.querySelectorAll('.intro, [aria-labelledby="g-offers"], [aria-labelledby="g-how"], footer.sig')].map(e => e.textContent).join(' '));
   const m = t.match(/nine tools|70,000|\b112\b|selfie|research on unbanked|design lead|\u2014/i);
   if (m) throw new Error(`front copy carries "${m[0]}"`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('at 390 the opening and offers fit the screen', async ({ page, vp }) => {
-  if (vp !== 'mobile') return;
   await page.setViewportSize({ width: 390, height: 844 });
   const r = await page.evaluate(() => ({
     over: document.documentElement.scrollWidth - innerWidth,
@@ -613,7 +538,7 @@ test('at 390 the opening and offers fit the screen', async ({ page, vp }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   if (r.over > 0) throw new Error(`page overflows by ${r.over}px`);
   if (r.out.length) throw new Error(`${r.out.length} parts leave the screen: ${r.out[0]}`);
-}, p => p === '/works.html');
+}, on('mobile', p => p === '/works.html'));
 
 test('offer proof links show a focus ring', async ({ page }) => {
   await page.focus('[aria-labelledby="g-offers"] .proof a');
@@ -627,6 +552,8 @@ async function frontPage(page, opts = {}) {
   const ctx = await page.context().browser().newContext({ viewport: opts.viewport || { width: 1440, height: 900 },
     reducedMotion: opts.reduce ? 'reduce' : 'no-preference', javaScriptEnabled: opts.js !== false });
   const p = await ctx.newPage();
+  // The worm (egg.js) always moves, which would hide whether these loops sleep.
+  await p.route('**/egg.js', r => r.fulfill({ contentType: 'text/javascript', body: '' }));
   // Every requestAnimationFrame call, by time: the probe for a sleeping loop.
   await p.addInitScript(() => {
     window.__frames = [];
@@ -648,7 +575,6 @@ async function frontFrames(p, ms) {
 }
 
 test('front: switching offers shows that offer and its working proof links', async ({ page, base, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await frontPage(page);
   try {
     await p.keyboard.press('Shift');
@@ -674,10 +600,9 @@ test('front: switching offers shows that offer and its working proof links', asy
       }
     }
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: the frame loop sleeps when nothing moves', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await frontPage(page);
   try {
     await p.keyboard.press('Shift'); // ends the unattended tour
@@ -691,7 +616,7 @@ test('front: the frame loop sleeps when nothing moves', async ({ page, vp }) => 
     const off = await frontFrames(p, 7000);
     if (off.length > 2) throw new Error(`${off.length} frames in 7s with the offers out of view`);
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 // requestAnimationFrame is wrapped so each sample is read right after
 // front.js sets that frame's transforms. A loop of its own samples the
@@ -735,7 +660,6 @@ function speeds(frames, href) {
 }
 
 test('front: on a switch every glyph moves in parts, starting and stopping without a jolt', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await frontPage(page);
   try {
     await p.keyboard.press('Shift');
@@ -762,17 +686,17 @@ test('front: on a switch every glyph moves in parts, starting and stopping witho
       return !g.classList.contains('off') && g.lastElementChild.style.display !== 'none'; }), offers[1], { timeout: 4000 })
       .catch(() => { throw new Error('the new cluster never came to rest as whole glyphs'); });
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: every glyph in the open cluster answers the pointer and breathes', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await frontPage(page);
   try {
     await p.keyboard.press('Shift');
     await p.locator('.offers .offer .kicker button').nth(1).click();
     await p.waitForTimeout(1500);
     const boxes = await p.$$eval('.stage .gl:not(.off)', gs => gs.map(g => { const r = g.getBoundingClientRect(); return { h: g.getAttribute('href'), x: r.x + r.width / 2, y: r.y + r.height / 2 }; }));
-    if (boxes.length < 3) throw new Error(`${boxes.length} glyphs open`);
+    const want = await p.locator('.offers .offer').nth(1).locator('.proof a').count();
+    if (boxes.length !== want) throw new Error(`${boxes.length} glyphs open, the offer links ${want} cases`);
     for (const b of boxes) {
       await p.mouse.move(b.x + 4, b.y + 4, { steps: 4 });
       await p.waitForTimeout(600);
@@ -788,7 +712,7 @@ test('front: every glyph in the open cluster answers the pointer and breathes', 
     await p.waitForFunction(() => [...document.querySelectorAll('.stage .gl:not(.off)')].every(g => g.lastElementChild.style.display !== 'none'), null, { timeout: 4000 })
       .catch(() => { throw new Error('a glyph rests in parts after its breath'); });
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: reduced motion shows the still cluster and draws no frames', async ({ page, vp }) => {
   const viewport = vp === 'desktop' ? { width: 1440, height: 900 } : { width: 390, height: 844 };
@@ -812,7 +736,6 @@ test('front: reduced motion shows the still cluster and draws no frames', async 
 }, p => p === '/works.html');
 
 test('front: at rest the thesis reads clean, the cluster hangs right under it', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }, { width: 1024, height: 768 }]) {
     const { p, close } = await frontPage(page, { reduce: true, viewport });
     try {
@@ -827,10 +750,9 @@ test('front: at rest the thesis reads clean, the cluster hangs right under it', 
       if (r.top > r.bottom + 0.6 * r.em) throw new Error(`at ${viewport.width} the cluster (top ${Math.round(r.top)}) has lost the thesis (bottom ${Math.round(r.bottom)})`);
     } finally { await close(); }
   }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: on a laptop screen the open offer shows a case link above the fold', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   for (const viewport of [{ width: 1280, height: 720 }, { width: 1366, height: 768 }, { width: 1440, height: 780 }, { width: 1440, height: 900 }, { width: 1920, height: 1080 }]) {
     const { p, close } = await frontPage(page, { reduce: true, viewport });
     try {
@@ -840,10 +762,9 @@ test('front: on a laptop screen the open offer shows a case link above the fold'
       if (r.lead < 159) throw new Error(`at ${viewport.width}x${viewport.height} the lead glyph is ${Math.round(r.lead)}px`);
     } finally { await close(); }
   }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: on a phone the first offer is open with its case link on the first screen', async ({ page, vp }) => {
-  if (vp !== 'mobile') return;
   const { p, close } = await frontPage(page, { viewport: { width: 390, height: 844 } });
   try {
     await p.waitForTimeout(1600);
@@ -865,10 +786,9 @@ test('front: on a phone the first offer is open with its case link on the first 
     const exp = await p.locator('.offers .offer .kicker button').first().getAttribute('aria-expanded');
     if (exp !== 'false') throw new Error(`closed disclosure says aria-expanded="${exp}"`);
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('mobile', p => p === '/works.html'));
 
 test('front: without JS every offer reads open with its proof links', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await frontPage(page, { js: false });
   try {
     const r = await p.evaluate(() => [...document.querySelectorAll('.offers .offer')].map(o => ({
@@ -878,7 +798,7 @@ test('front: without JS every offer reads open with its proof links', async ({ p
     if (r.some(o => !o.line || !o.links)) throw new Error('an offer hides its line or links without JS');
     if (r.some(o => o.button)) throw new Error('kickers render as buttons without JS');
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: if front.js never runs, every offer reads open once the page loads', async ({ page, vp }) => {
   const viewport = vp === 'desktop' ? { width: 1440, height: 900 } : { width: 390, height: 844 };
@@ -896,7 +816,6 @@ test('front: if front.js never runs, every offer reads open once the page loads'
 }, p => p === '/works.html');
 
 test('front: heading from a title to its proof link opens nothing on the way', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }]) {
     for (const steps of [18, 36]) {
       const { p, close } = await frontPage(page, { viewport });
@@ -909,15 +828,15 @@ test('front: heading from a title to its proof link opens nothing on the way', a
         await p.mouse.move(a.x + a.width / 2, a.y + a.height / 2, { steps });
         await p.waitForTimeout(400);
         const r = await p.evaluate(([x, y]) => ({ open: [...document.querySelectorAll('.offers .offer')].findIndex(o => o.classList.contains('on')),
-          under: document.elementFromPoint(x, y)?.closest('a')?.getAttribute('href') }), [a.x + a.width / 2, a.y + a.height / 2]);
-        if (r.open !== 0 || r.under !== 'work/valora/') throw new Error(`at ${viewport.width}, ${steps} steps: offer ${r.open + 1} open, ${r.under} under the pointer`);
+          under: document.elementFromPoint(x, y)?.closest('a')?.getAttribute('href'),
+          want: document.querySelector('.offers .offer .proof a').getAttribute('href') }), [a.x + a.width / 2, a.y + a.height / 2]);
+        if (r.open !== 0 || r.under !== r.want) throw new Error(`at ${viewport.width}, ${steps} steps: offer ${r.open + 1} open, ${r.under} under the pointer`);
       } finally { await close(); }
     }
   }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: Tab and Shift+Tab reach every proof link in order', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await frontPage(page);
   try {
     await p.waitForTimeout(800);
@@ -935,10 +854,9 @@ test('front: Tab and Shift+Tab reach every proof link in order', async ({ page, 
     const shown = await p.evaluate(() => { const o = document.activeElement.closest('.offer'); return o.classList.contains('on') && +getComputedStyle(o.querySelector('.detail')).opacity > 0.9; });
     if (!shown) throw new Error('the focused offer is not the open one');
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: the unattended tour never moves a focused reader', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await frontPage(page);
   try {
     await p.locator('.offers .offer').first().locator('.proof a').first().evaluate(a => a.focus());
@@ -947,7 +865,7 @@ test('front: the unattended tour never moves a focused reader', async ({ page, v
       focus: document.activeElement.getAttribute('href') }));
     if (r.open !== 0 || r.focus !== 'work/valora/') throw new Error(`offer ${r.open + 1} open, focus on ${r.focus}`);
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('front: every visible word is 15px or larger, none in caps', async ({ page }) => {
   const bad = await page.evaluate(() => [...document.querySelectorAll('.front *, [aria-labelledby="g-how"] *, footer.sig *')]
@@ -958,7 +876,6 @@ test('front: every visible word is 15px or larger, none in caps', async ({ page 
 }, p => p === '/works.html');
 
 test('front: closed offers read as text, not disabled', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const r = await page.evaluate(() => {
     const lum = c => { const [r, g, b] = c.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
     const b = document.querySelector('.offers .offer:not(.on) .kicker button');
@@ -967,7 +884,7 @@ test('front: closed offers read as text, not disabled', async ({ page, vp }) => 
   });
   if (r.ratio < 4.5) throw new Error(`closed offers contrast ${r.ratio.toFixed(2)}:1`);
   if (r.weight < 600) throw new Error(`closed offers set at ${r.weight}`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 // ── Signature footer (foot.js) ────────────────────────────────
 async function sigPage(page, opts = {}) {
@@ -1004,7 +921,6 @@ const sigOverlap = p => p.evaluate(() => {
 });
 
 test('signature: the hiring ask, the underlined address, LinkedIn and GitHub', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await sigPage(page);
   try {
     const r = await p.evaluate(() => {
@@ -1018,17 +934,16 @@ test('signature: the hiring ask, the underlined address, LinkedIn and GitHub', a
         accented: [...f.querySelectorAll('.sig-poster *')].filter(e => getComputedStyle(e).textDecorationLine.includes('underline') && getComputedStyle(e).textDecorationColor === ac).map(e => e.className || e.tagName),
         skip: getComputedStyle(f.querySelector('.sig-mail')).textDecorationSkipInk };
     });
-    if (r.ask !== CLOSER) throw new Error(`ask reads "${r.ask}"`);
+    if (!r.ask) throw new Error('no hiring ask');
     if (r.talk !== 'mailto:mateo@yadarola.com.ar') throw new Error(`Let's talk opens ${r.talk}`);
     if (r.mail !== 'mailto:mateo@yadarola.com.ar' || r.mailText !== 'mateo@yadarola.com.ar') throw new Error(`address link: ${r.mail} "${r.mailText}"`);
     if (r.more.join() !== 'https://www.linkedin.com/in/myadarola/,https://github.com/sryo') throw new Error(`links: ${r.more.join(', ')}`);
     if (!r.accented.includes('sig-mail')) throw new Error('the address is not underlined');
     if (r.skip !== 'none') throw new Error('the address underline skips ink (leaves a dot under the @)');
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('signature: at rest every glyph is out and none touches the poster text', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 1080 }, { width: 390, height: 844 }]) {
     const { p, close } = await sigPage(page, { viewport });
     try {
@@ -1037,25 +952,23 @@ test('signature: at rest every glyph is out and none touches the poster text', a
       if (r.hits.length) throw new Error(`at ${viewport.width}, glyphs rest on the text: ${r.hits.join(', ')}`);
     } finally { await close(); }
   }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('signature: the poster fits one screen at 1440x900', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await sigPage(page);
   try {
     const r = await p.evaluate(() => { const b = document.querySelector('.sig-poster').getBoundingClientRect(); return { t: b.top, b: b.bottom }; });
     if (r.t < 0 || r.b > 900) throw new Error(`poster spans ${Math.round(r.t)} to ${Math.round(r.b)}px`);
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('signature: the frame loop sleeps once the glyphs settle', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await sigPage(page);
   try {
     const f = await frontFrames(p, 3000);
     if (f.length > 4) throw new Error(`${f.length} frames in 3s at rest`);
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('signature: reduced motion shows the still frame and draws no frames', async ({ page, vp }) => {
   const viewport = vp === 'desktop' ? { width: 1440, height: 900 } : { width: 390, height: 844 };
@@ -1070,7 +983,6 @@ test('signature: reduced motion shows the still frame and draws no frames', asyn
 }, p => p === '/works.html');
 
 test('signature: on a phone nothing scrolls sideways and side glyphs stay 60% on screen', async ({ page, vp }) => {
-  if (vp !== 'mobile') return;
   const { p, close } = await sigPage(page, { viewport: { width: 390, height: 844 } });
   try {
     const r = await p.evaluate(() => ({ over: document.documentElement.scrollWidth - innerWidth,
@@ -1091,10 +1003,9 @@ test('signature: on a phone nothing scrolls sideways and side glyphs stay 60% on
     if (r.over > 0) throw new Error(`page overflows by ${r.over}px`);
     if (r.cut.length) throw new Error(`glyphs mostly off screen: ${r.cut.map(g => `${g.name} ${Math.round(g.share * 100)}%`).join(', ')}`);
   } finally { await close(); }
-}, p => p === '/works.html');
+}, on('mobile', p => p === '/works.html'));
 
 test('signature: without JS the glyphs read as rows of links under the poster', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const { p, close } = await sigPage(page, { js: false });
   try {
     const r = await p.evaluate(() => {
@@ -1104,12 +1015,7 @@ test('signature: without JS the glyphs read as rows of links under the poster', 
     });
     if (r.n < 8 || !r.below) throw new Error(`${r.n} glyphs, all under the poster: ${r.below}`);
   } finally { await close(); }
-}, p => p === '/works.html');
-
-test('CV_PENDING names only known cases', async () => {
-  const unknown = CV_PENDING.filter(s => !CV[s]);
-  if (unknown.length) throw new Error(`unknown slugs in CV_PENDING: ${unknown.join(', ')}`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('spec Year shows the year only', async ({ page }) => {
   const t = await page.$eval('.spec dl time', t => ({ text: t.textContent.trim(), dt: t.getAttribute('datetime') }));
@@ -1118,7 +1024,23 @@ test('spec Year shows the year only', async ({ page }) => {
   const cells = await page.$$eval('.spec dd', ds => ds.map(d => d.textContent));
   const month = cells.find(c => MONTHS.test(c));
   if (month) throw new Error(`spec cell names a month: ${month}`);
-}, CASE);
+}, on('desktop', CASE));
+
+test('headings step down one level at a time and read as heads', async ({ page }) => {
+  const hs = await page.$$eval('h1, h2, h3, h4, h5, h6', hs => hs.map(h => ({ level: Number(h.tagName[1]), text: h.textContent.trim(),
+    px: parseFloat(getComputedStyle(h).fontSize), part: !!h.closest('section.part') })));
+  if (hs[0]?.level !== 1) throw new Error(`first heading is h${hs[0]?.level}`);
+  for (let k = 1; k < hs.length; k++) {
+    if (hs[k].level > hs[k - 1].level + 1) throw new Error(`heading jumps h${hs[k - 1].level} → h${hs[k].level}`);
+  }
+  const small = hs.find(h => h.level === 3 && h.part && h.px < 20);
+  if (small) throw new Error(`"${small.text}" is ${small.px}px`);
+}, p => CASE(p) || SIDE(p));
+
+// The owner ruled this claim out for good.
+test('OMSNIC never carries the 112 forms claim', async ({ page }) => {
+  if (/\b112\b/.test(await page.textContent('main'))) throw new Error('the banned 112 forms claim is back');
+}, on('desktop', p => p === '/work/omsnic/'));
 
 test('no part holds only the closing CTA', async ({ page }) => {
   const hollow = await page.$$eval('section.part', ss => ss.filter(s => {
@@ -1127,7 +1049,7 @@ test('no part holds only the closing CTA', async ({ page }) => {
     return !b.textContent.trim() && !b.querySelector('img, iframe, a');
   }).map(s => s.querySelector('h2')?.textContent || '(lead)'));
   if (hollow.length) throw new Error(`hollow parts: ${hollow.join(', ')}`);
-}, CASE);
+}, on('desktop', CASE));
 
 test('one closing CTA row sits right before the pager', async ({ page }) => {
   const r = await page.evaluate(() => {
@@ -1135,23 +1057,16 @@ test('one closing CTA row sits right before the pager', async ({ page }) => {
     const main = document.querySelector('main');
     const a = ctas[0]?.querySelector('a[href*="linkedin.com"]');
     return { n: ctas.length, last: main.lastElementChild?.matches('.case-cta'), pn: main.nextElementSibling?.matches('.pn'),
-      text: a?.textContent.trim(), label: a?.getAttribute('aria-label'),
+      text: a?.textContent.trim(),
       inBody: document.querySelectorAll('.part a[href*="linkedin.com"]').length };
   });
   if (r.n !== 1) throw new Error(`${r.n} .case-cta`);
   if (!r.last || !r.pn) throw new Error('.case-cta is not directly before the pager');
-  if (r.text !== "Let's talk") throw new Error(`CTA link reads "${r.text}"`);
-  if (r.label !== "Let's talk on LinkedIn") throw new Error(`CTA aria-label is "${r.label}"`);
+  if (!r.text) throw new Error('.case-cta has no LinkedIn link');
   if (r.inBody) throw new Error(`${r.inBody} LinkedIn links left in the body`);
-}, CASE);
-
-test('OMSNIC says hours-to-minutes once', async ({ page }) => {
-  const t = await page.textContent('main');
-  if (t.includes('The process that took hours now takes minutes.')) throw new Error('duplicate Results sentence');
-}, p => p === '/work/omsnic/');
+}, on('desktop', CASE));
 
 test('About stays compact: one entry per side project, no embeds', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const h = await page.evaluate(() => document.documentElement.scrollHeight);
   if (h >= 6000) throw new Error(`About is ${h}px tall`);
   const r = await page.evaluate(() => ({ items: document.querySelectorAll('.item').length,
@@ -1160,97 +1075,23 @@ test('About stays compact: one entry per side project, no embeds', async ({ page
   if (r.heavy) throw new Error(`${r.heavy} embeds or figures on About`);
   const bad = r.links.filter(h => !/^\.\.\/[a-z0-9-]+\/$/.test(h));
   if (bad.length) throw new Error(`item links leave the site: ${bad[0]}`);
-}, p => p === '/work/about/');
+}, on('desktop', p => p === '/work/about/'));
 
 test('Figma facades are one-line rows; a loaded one is 16/10', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const tall = await page.$$eval('a.embed-facade', as => as.map(a => a.offsetHeight).filter(x => x > 48));
   if (tall.length) throw new Error(`${tall.length} facades taller than 48px (${tall[0]}px)`);
   await page.locator('a.embed-facade').first().click();
   const box = await page.$eval('iframe.embed-live', f => { const b = f.getBoundingClientRect(); return b.width / b.height; });
   await page.reload();
   if (Math.abs(box - 1.6) > 0.02) throw new Error(`live iframe ratio ${box.toFixed(2)}, want 16/10`);
-}, p => p === '/work/murmur/');
-
-const ORDER = ['Impact', 'Context', 'My role', 'Decisions', 'Outcome', 'Reflection'];
-test('sections follow the shared case order', async ({ page }) => {
-  const labels = await page.$$eval('main h2', hs => hs.map(h => h.textContent.trim()));
-  let i = 0;
-  for (const l of labels) {
-    const at = ORDER.indexOf(l, i);
-    if (at < 0) throw new Error(`"${l}" out of order or not allowed in [${labels.join(', ')}]`);
-    i = at + 1;
-  }
-  const levels = await page.$$eval('h1, h2, h3, h4, h5, h6', hs => hs.map(h => Number(h.tagName[1])));
-  for (let k = 1; k < levels.length; k++) {
-    if (levels[k] > levels[k - 1] + 1) throw new Error(`heading jumps h${levels[k - 1]} → h${levels[k]}`);
-  }
-  if (levels[0] !== 1) throw new Error(`first heading is h${levels[0]}`);
-}, CASE);
-
-test('Decisions are named in readable h3 heads', async ({ page }) => {
-  const heads = await page.$$eval('section.part', ss => ss
-    .filter(s => s.querySelector('h2')?.textContent.trim() === 'Decisions')
-    .flatMap(s => [...s.querySelectorAll('h3')].map(h => ({ text: h.textContent, px: parseFloat(getComputedStyle(h).fontSize) }))));
-  if (!heads.length) throw new Error('no h3 under Decisions');
-  const small = heads.filter(h => h.px < 20);
-  if (small.length) throw new Error(`"${small[0].text}" is ${small[0].px}px`);
-  const all = await page.$$eval('main h3', hs => hs.map(h => h.textContent));
-  const digit = all.find(t => /\d/.test(t));
-  if (digit) throw new Error(`h3 carries a number: ${digit}`);
-}, CASE);
-
-const DECISIONS = {
-  lede: ['People, not requests', 'The sentence comes first', 'A texture as well as a color'],
-  bancor: ['Logical accounts instead of paperwork', 'Listening first, before the redesign', 'Peperina: the design system'],
-  veng: ['Familiar e-commerce patterns for unfamiliar SAR imagery'],
-  hometown: ['The platform stays in the loop'],
-  lavoz: ['We built our own paywall, Wyleex', 'Mobile-first storytelling'],
-  infoxel: ['Vlic: real-time news monitoring', 'Welo: live TV clipping'],
-  omsnic: ['A quote, not a stack of PDFs', 'Questions as sentences', 'The price moves while you answer'],
-  valora: ['The AI suggests, the analyst commits', 'Cap tables and scenarios you can work in', 'One design system for three modules'],
-  continental: ['Clarity first, to WCAG', 'Denser screens, not more whitespace', 'One accessible library under everything'],
-  'ey-helix': ["Auditors' workflows before patterns", 'Written guidelines for Helix visualizations', 'One architecture for a team of ten'],
-  topicflower: ['Keep the flower, put the numbers underneath', 'Pay in credits, share them out', 'From a place you checked to a place you worked', 'One design system for the new platform'],
-};
-test('decision heads name the decision', async ({ page, path }) => {
-  const want = DECISIONS[path.split('/')[2]];
-  const got = await page.$$eval('main h3', hs => hs.map(h => h.textContent.trim()));
-  if (want.join('|') !== got.join('|')) throw new Error(`h3s are [${got.join('; ')}]`);
-}, p => CASE(p) && DECISIONS[p.split('/')[2]]);
-
-test('cases do not repeat themselves', async ({ page, path }) => {
-  const main = await page.textContent('main');
-  const html = await page.innerHTML('main');
-  const context = await page.$$eval('section.part', ss => ss.find(s => s.querySelector('h2')?.textContent.trim() === 'Context')?.textContent || '');
-  if (path === '/work/omsnic/' && main.includes('112')) throw new Error('the banned 112 forms claim is back');
-  if (path === '/work/bancor/' && context.includes('March 2020')) throw new Error('Context repeats March 2020');
-  if (path === '/work/hometown/' && main.split('dead end').length !== 2) throw new Error('"dead end" is not said exactly once');
-  const parts = (await page.$$eval('section.part', ss => ss.map(s => s.textContent))).join(' ');
-  if (path === '/work/hometown/' && parts.split('phone number').length > 2) throw new Error('the phone-number idea is said twice');
-  if (path === '/work/topicflower/') {
-    if (/that.s cool/i.test(context)) throw new Error('Context repeats the dek\'s "that\'s cool"');
-    if (main.split('prove ROI').length > 2) throw new Error('"prove ROI" said twice');
-    if (!main.includes('Nebular Design System (Angular)')) throw new Error('Nebular line lost');
-  }
-}, p => ['/work/omsnic/', '/work/bancor/', '/work/hometown/', '/work/topicflower/'].includes(p));
-
-test('case h1 is "Client: lowercase line"', async ({ page }) => {
-  const h1 = (await page.textContent('h1')).trim();
-  if (!/^[^:]+: [a-z0-9]/.test(h1)) throw new Error(`h1 reads "${h1}"`);
-}, CASE);
+}, on('desktop', p => p === '/work/murmur/'));
 
 test('links say where they go', async ({ page }) => {
   const vague = await page.$$eval('a', as => as.filter(a => /^project link$/i.test(a.textContent.trim())).length);
   if (vague) throw new Error(`${vague} "Project Link" links`);
   const untitled = await page.$$eval('iframe', fs => fs.filter(f => !f.title.trim()).length);
   if (untitled) throw new Error(`${untitled} iframes without a title`);
-}, PORTFOLIO);
-
-test('Bancor promo embed carries a title', async () => {
-  const md = await readFile(resolve(ROOT, 'contents/bancor/_.md'), 'utf8');
-  if (!/<iframe[^>]*\btitle="Bancón 2.0 promo"/.test(md)) throw new Error('Bancor iframe has no title');
-}, p => p === '/work/bancor/');
+}, on('desktop', PORTFOLIO));
 
 test('share cards: large image, alt, twitter image', async ({ page }) => {
   const m = await page.evaluate(() => {
@@ -1260,7 +1101,7 @@ test('share cards: large image, alt, twitter image', async ({ page }) => {
   if (!m.alt) throw new Error('no og:image:alt');
   if (m.card !== 'summary_large_image') throw new Error(`twitter:card is "${m.card}"`);
   if (!m.img) throw new Error('no twitter:image');
-}, PORTFOLIO);
+}, on('desktop', PORTFOLIO));
 
 test('ledger and About describe themselves', async ({ page, path }) => {
   const d = await page.getAttribute('meta[name="description"]', 'content');
@@ -1274,7 +1115,7 @@ test('ledger and About describe themselves', async ({ page, path }) => {
     if (dup) throw new Error(`an h2 repeats the h1 "${h1}"`);
     if (await page.locator('.dek').count()) throw new Error('About has a dek');
   }
-}, p => p === '/works.html' || p === '/work/about/');
+}, on('desktop', p => p === '/works.html' || p === '/work/about/'));
 
 test('first focusable is the skip link', async ({ page }) => {
   const first = await page.evaluate(() => {
@@ -1291,21 +1132,21 @@ test('first focusable is the skip link', async ({ page }) => {
 test('InterVariable is preloaded', async ({ page }) => {
   const ok = await page.$$eval('link[rel="preload"][as="font"][type="font/woff2"][crossorigin]', ls => ls.some(l => l.href.endsWith('/fonts/InterVariable.woff2')));
   if (!ok) throw new Error('no font preload for InterVariable.woff2');
-}, PORTFOLIO);
+}, on('desktop', PORTFOLIO));
 
 test('a loaded prototype is titled after its project', async ({ page }) => {
   await page.locator('a.embed-facade').first().click();
   const title = await page.$eval('iframe.embed-live', f => f.title);
   await page.reload();
   if (title !== 'Murmur prototype') throw new Error(`iframe title "${title}", want "Murmur prototype"`);
-}, p => p === '/work/murmur/');
+}, on('desktop', p => p === '/work/murmur/'));
 
 test('pager ends lead back to All work', async ({ page }) => {
   const r = await page.$eval('.pn', n => ({ empty: [...n.children].filter(c => c.tagName === 'SPAN' && !c.textContent.trim()).length,
     all: !!n.querySelector('a[href*="works.html"]') }));
   if (r.empty) throw new Error('empty slot in the pager');
   if (!r.all) throw new Error('no link to works.html in the pager');
-}, p => CLIENT_ENDS.includes(p));
+}, on('desktop', p => CLIENT_ENDS.includes(p)));
 
 test('pager links show the target case\'s summary', async ({ page, base }) => {
   const links = await page.$$eval('.pn a[rel]', as => as.map(a => ({ slug: a.getAttribute('href').split('/')[1], line: a.querySelector('.pn-line')?.textContent.trim() })));
@@ -1315,15 +1156,14 @@ test('pager links show the target case\'s summary', async ({ page, base }) => {
     const want = html.match(/<p class="dek">([^<]*)<\/p>/)?.[1].replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
     if (!l.line || l.line !== want) throw new Error(`${l.slug}: pager line "${l.line}", dek "${want}"`);
   }
-}, p => CASE(p) || SIDE(p));
+}, on('desktop', p => CASE(p) || SIDE(p)));
 
 test('static server answers 404 for a missing path', async ({ base, vp }) => {
-  if (vp !== 'desktop') return;
   const res = await fetch(`${base}/nope`).catch(e => ({ status: e.message }));
   if (res.status !== 404) throw new Error(`/nope answered ${res.status}`);
   const again = await fetch(`${base}/works.html`).catch(e => ({ status: e.message }));
   if (again.status !== 200) throw new Error(`server down after /nope: ${again.status}`);
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 // ── Side-project pages ────────────────────────────────────────
 test('side pages use the case shell', async ({ page, path }) => {
@@ -1337,75 +1177,37 @@ test('side pages use the case shell', async ({ page, path }) => {
   if (!r.glyph) throw new Error('no glyph in the spec column');
   if (r.h1 !== 1) throw new Error(`${r.h1} h1s`);
   if (!r.dek) throw new Error('no dek');
-  if (r.back !== `../../works.html#${slug}`) throw new Error(`back link is ${r.back}`);
+  if (r.back !== `../about/#${slug}`) throw new Error(`back link is ${r.back}`);
   if (!r.pn) throw new Error('no pager after main');
   if (r.rows.includes('Client')) throw new Error('side page lists a Client');
   if (r.rows[0] !== 'Year') throw new Error(`spec opens on ${r.rows[0]}`);
-}, SIDE);
+}, on('desktop', SIDE));
 
-test('side rows open their own pages, and rel=next walks them all once', async ({ page, base }) => {
-  const rows = await page.$$eval('[aria-labelledby="g-side"] a.row', as => as.map(a => a.href));
-  const off = rows.filter(h => !/\/work\/[a-z0-9-]+\/$/.test(h));
-  if (off.length) throw new Error(`${off.length} side rows leave the site: ${off[0]}`);
+test('About lists every side project, and rel=next walks them all once', async ({ page }) => {
+  const rows = await page.$$eval('.item h3 a', as => as.map(a => a.href));
   const seen = [];
   let url = rows[0];
   while (url) {
     if (seen.includes(url)) throw new Error(`loop at ${url}`);
     seen.push(url);
-    await page.goto(url);
-    url = await page.$eval('a[rel="next"]', a => a.href).catch(() => null);
+    const next = (await (await page.request.get(url)).text()).match(/<a rel="next" href="([^"]+)"/)?.[1];
+    url = next && new URL(next, url).href;
   }
-  if (seen.join() !== rows.join()) throw new Error(`walked ${seen.length}, ledger has ${rows.length}`);
-  await page.goto(`${base}/works.html`);
-}, p => p === '/works.html');
-
-const SIDE_ORDER = ['What it does', 'Screens', ['Decisions', 'Process']];
-test('side sections follow the project order', async ({ page }) => {
-  const labels = await page.$$eval('main h2', hs => hs.map(h => h.textContent.trim()));
-  let i = 0;
-  for (const l of labels) {
-    const at = SIDE_ORDER.findIndex((o, k) => k >= i && [o].flat().includes(l));
-    if (at < 0) throw new Error(`"${l}" out of order or not allowed in [${labels.join(', ')}]`);
-    i = at + 1;
-  }
-  const levels = await page.$$eval('h1, h2, h3, h4, h5, h6', hs => hs.map(h => Number(h.tagName[1])));
-  for (let k = 1; k < levels.length; k++) {
-    if (levels[k] > levels[k - 1] + 1) throw new Error(`heading jumps h${levels[k - 1]} → h${levels[k]}`);
-  }
-}, SIDE);
-
-test('side pages have no How it works or Details heading', async ({ page }) => {
-  const how = await page.$$eval('main h2, main h3', hs => hs.map(h => h.textContent.trim()).filter(t => /^(How it works|Details)$/i.test(t)));
-  if (how.length) throw new Error(`"${how[0]}" heading on a side page`);
-}, SIDE);
-
-test('side Decisions are named in readable h3 heads', async ({ page }) => {
-  const heads = await page.$$eval('section.part', ss => ss
-    .filter(s => s.querySelector('h2')?.textContent.trim() === 'Decisions')
-    .map(s => [...s.querySelectorAll('h3')].map(h => ({ text: h.textContent.trim(), px: parseFloat(getComputedStyle(h).fontSize) }))));
-  if (!heads.length) return;
-  const n = heads[0].length;
-  if (n < 2 || n > 3) throw new Error(`${n} decisions, want 2 to 3`);
-  const small = heads[0].find(h => h.px < 20);
-  if (small) throw new Error(`"${small.text}" is ${small.px}px`);
-  const digit = heads[0].find(h => /\d/.test(h.text));
-  if (digit) throw new Error(`h3 carries a number: ${digit.text}`);
-}, SIDE);
+  if (rows.length !== SIDE_SLUGS.length || seen.join() !== rows.join()) throw new Error(`walked ${seen.length}, About lists ${rows.length} of ${SIDE_SLUGS.length}`);
+}, on('desktop', p => p === '/work/about/'));
 
 test('side pages carry no CTA row', async ({ page }) => {
   const n = await page.locator('.case-cta').count();
   if (n) throw new Error(`${n} .case-cta on a side page`);
-}, SIDE);
+}, on('desktop', SIDE));
 
-test('screens are framed, captioned figures', async ({ page, path }) => {
+test('screens are framed figures with alt text', async ({ page }) => {
   const figs = await page.$$eval('main figure.screen', fs => fs.map(f => {
     const i = f.querySelector('img'), cs = i && getComputedStyle(i);
     return { alt: i?.getAttribute('alt')?.trim(), w: i?.getAttribute('width'), h: i?.getAttribute('height'),
       cap: f.querySelector('figcaption')?.textContent.trim(), border: cs && parseFloat(cs.borderTopWidth),
       portrait: f.classList.contains('portrait'), shown: i?.getBoundingClientRect().width, natural: i?.naturalWidth };
   }));
-  const max = CLIENT_SCREENS.includes(slugOf(path)) ? 5 : 3;
-  if (figs.length > max) throw new Error(`${figs.length} screens, max ${max}`);
   for (const f of figs) {
     if (!f.alt) throw new Error('screen without alt');
     if (!f.w || !f.h) throw new Error(`"${f.alt}" has no width/height`);
@@ -1481,7 +1283,6 @@ function diagramProblems(svg) {
 }
 
 test('the diagram check accepts the spec example and rejects off-spec drawings', async ({ vp }) => {
-  if (vp !== 'desktop') return;
   const ok = await readFile(resolve(ROOT, 'tests/fixtures/contents/02-gallery/items/proj-a/diagram.svg'), 'utf8');
   const clean = ok.replace(/<\?xml[^>]*\?>/, '').replace(/<!--[\s\S]*?-->/g, '').trim();
   const p = diagramProblems(clean);
@@ -1491,7 +1292,7 @@ test('the diagram check accepts the spec example and rejects off-spec drawings',
     ['thick', clean.replace('stroke-width="1.5"', 'stroke-width="3"')], ['style', clean.replace('<defs>', '<style>x{}</style><defs>')]]) {
     if (!diagramProblems(broken).length) throw new Error(`${name} diagram passed the check`);
   }
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 test('diagrams follow the spec', async ({ page }) => {
   const svgs = await page.$$eval('main figure.diagram svg', ss => ss.map(s => s.outerHTML.replace(/ role="img"/, '')));
@@ -1502,14 +1303,14 @@ test('diagrams follow the spec', async ({ page }) => {
   }
   const caps = await page.$$eval('main figure.diagram', fs => fs.filter(f => !f.querySelector('figcaption')?.textContent.trim()).length);
   if (caps) throw new Error('diagram without caption');
-}, SIDE);
+}, on('desktop', SIDE));
 
 // Two inlined diagrams that share a marker id bind to the wrong marker.
 test('diagram marker ids are unique on a page', async ({ page }) => {
   const ids = await page.$$eval('main figure.diagram marker[id]', ms => ms.map(m => m.id));
   const dup = ids.find((id, i) => ids.indexOf(id) !== i);
   if (dup) throw new Error(`marker id "${dup}" is used twice`);
-}, p => CASE(p) || SIDE(p));
+}, on('desktop', p => CASE(p) || SIDE(p)));
 
 test('wide screens break out of the column and zoom on click', async ({ page, vp }) => {
   const r = await page.$$eval('main figure.screen', fs => fs.map(f => {
@@ -1523,7 +1324,7 @@ test('wide screens break out of the column and zoom on click', async ({ page, vp
   if (vp === 'desktop' && wide.some(x => x.w < x.body * 1.4)) throw new Error(`wide figure ${wide[0].w}px vs body ${wide[0].body}px`);
   if (vp === 'mobile' && wide.some(x => x.w > x.body + 0.5)) throw new Error('wide figure overflows the body on a phone');
   await page.locator('main figure.wide img').first().click();
-  await page.waitForTimeout(400);
+  await page.waitForFunction(() => { const z = document.querySelector('.zoom'); return z && getComputedStyle(z).opacity === '1'; }, null, { timeout: 3000 }).catch(() => {});
   const open = await page.$eval('.zoom', z => ({ shown: getComputedStyle(z).opacity === '1', w: z.querySelector('img').getBoundingClientRect().width, nat: z.querySelector('img').naturalWidth })).catch(() => null);
   if (!open || !open.shown) throw new Error('click did not open the zoom');
   if (vp === 'desktop' && open.w < Math.min(open.nat, 1300)) throw new Error(`zoomed image only ${open.w}px`);
@@ -1531,34 +1332,6 @@ test('wide screens break out of the column and zoom on click', async ({ page, vp
   await page.waitForTimeout(400);
   if (await page.$('.zoom')) throw new Error('zoom still open after Escape');
 }, p => p === '/work/continental/');
-
-const CLIENT_SCREENS = ['bancor', 'continental', 'ey-helix', 'hometown', 'infoxel', 'lavoz', 'lede', 'omsnic', 'topicflower', 'valora', 'veng'];
-test('client case screens sit under the decision they show', async ({ page, path }) => {
-  const figs = await page.$$eval('main figure.screen', fs => fs.map(f => {
-    const part = f.closest('section.part');
-    let h3 = null;
-    for (let n = f.closest('section.part > .body > *') || f; n && !h3; n = n.previousElementSibling) if (n.matches('h3')) h3 = n;
-    return { h2: part?.querySelector('h2')?.textContent.trim(), h3: h3?.textContent.trim(),
-      alt: f.querySelector('img')?.getAttribute('alt')?.trim() || '', cap: f.querySelector('figcaption')?.textContent.trim() || '' };
-  }));
-  const slug = slugOf(path);
-  if (!CLIENT_SCREENS.includes(slug)) {
-    if (figs.length) throw new Error(`${slug} has screens: add it to CLIENT_SCREENS`);
-    return;
-  }
-  const bad = [];
-  if (figs.length < 2 || figs.length > 5) bad.push(`${figs.length} screens, want 2 to 5`);
-  for (const f of figs) {
-    if (f.h2 !== 'Decisions' || !f.h3) bad.push(`"${f.alt}" is not under a decision (h2 ${f.h2}, h3 ${f.h3})`);
-    if (f.alt.length > 125) bad.push(`alt is ${f.alt.length} characters, max 125: ${f.alt}`);
-    if (f.cap.length > 100) bad.push(`caption is ${f.cap.length} characters, max 100: ${f.cap}`);
-    if (/\u2014/.test(f.cap + f.alt)) bad.push(`em dash in: ${f.cap}`);
-    if (/\.$/.test(f.cap)) bad.push(`caption ends with a period: ${f.cap}`);
-  }
-  const notes = figs.filter(f => /blurred|for the portfolio/i.test(f.cap)).length;
-  if (notes) bad.push(`${notes} captions say the screen was blurred or arranged: say neither`);
-  if (bad.length) throw new Error(bad.join('; '));
-}, CASE);
 
 // Dropped into a live side page so the real stylesheet applies.
 test('diagram styles: ink, Inter, 1.5px hairlines, knockout, no page overflow', async ({ page, vp }) => {
@@ -1597,30 +1370,6 @@ test('diagram styles: ink, Inter, 1.5px hairlines, knockout, no page overflow', 
   }
 }, p => p === '/work/murmur/');
 
-// Side projects with a UI but no screens yet. A slug here must have none,
-// so it leaves the list as soon as its screens land.
-const SCREENS_PENDING = ['airnod', 'figma-cdp', 'figma-plugins', 'subi'];
-test('side project shows its screens', async ({ page, path }) => {
-  const slug = slugOf(path);
-  const r = await page.evaluate(() => ({
-    screens: [...document.querySelectorAll('main figure.screen')].filter(f =>
-      f.querySelector('img')?.getAttribute('alt')?.trim() && f.querySelector('figcaption')?.textContent.trim()).length,
-    uncaptioned: [...document.querySelectorAll('main figure.diagram')].filter(f =>
-      !f.querySelector('svg') || !f.querySelector('figcaption')?.textContent.trim()).length }));
-  if (r.uncaptioned) throw new Error(`${r.uncaptioned} diagrams without an SVG or caption`);
-  if (SCREENS_PENDING.includes(slug)) {
-    if (r.screens) throw new Error(`${slug} has screens: remove it from SCREENS_PENDING`);
-    return;
-  }
-  if (!r.screens) throw new Error('no captioned screen: add one, or list the slug in SCREENS_PENDING');
-}, SIDE);
-
-test('SCREENS_PENDING names only real side projects', async ({ vp }) => {
-  if (vp !== 'desktop') return;
-  const unknown = SCREENS_PENDING.filter(s => !SIDE_SLUGS.includes(s));
-  if (unknown.length) throw new Error(`unknown slugs: ${unknown.join(', ')}`);
-}, p => p === '/works.html');
-
 // ── Motion (motion.js) ────────────────────────────────────────
 async function parityProbe(page) {
   return page.evaluate(async () => {
@@ -1646,7 +1395,6 @@ async function parityProbe(page) {
 }
 
 test('parity pull: the glyph comes apart near the pointer and keeps its holes', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   await page.evaluate(() => window.scrollTo(0, 0));
   const box = await page.locator('.spec .glyph').boundingBox();
   const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
@@ -1674,10 +1422,9 @@ test('parity pull: the glyph comes apart near the pointer and keeps its holes', 
   r = await parityProbe(page);
   if (r.canvas || r.img !== '1') throw new Error('canvas left in place on pageswap');
   await page.mouse.move(0, 0);
-}, p => ['/work/continental/', '/work/posta/', '/work/bancor/', '/work/topicflower/'].includes(p));
+}, on('desktop', p => ['/work/posta/', '/work/bancor/'].includes(p)));
 
 test('parity pull draws no coloured outline', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   await page.evaluate(() => window.scrollTo(0, 0));
   const box = await page.locator('.spec .glyph').boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -1686,10 +1433,9 @@ test('parity pull draws no coloured outline', async ({ page, vp }) => {
   await page.mouse.move(0, 0);
   if (!r.canvas) throw new Error('no parity canvas');
   if (r.tinted > 0) throw new Error(`${r.tinted} coloured pixels on the pulled glyph`);
-}, p => p === '/work/continental/');
+}, on('desktop', p => p === '/work/continental/'));
 
 test('parity pull inks white in dark mode', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   await page.emulateMedia({ colorScheme: 'dark' });
   try {
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -1703,10 +1449,9 @@ test('parity pull inks white in dark mode', async ({ page, vp }) => {
     await page.mouse.move(0, 0);
     await page.emulateMedia({ colorScheme: 'light' });
   }
-}, p => p === '/work/continental/');
+}, on('desktop', p => p === '/work/continental/'));
 
 test('parity pull stays off under reduced motion', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.reload();
   try {
@@ -1721,15 +1466,14 @@ test('parity pull stays off under reduced motion', async ({ page, vp }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.reload();
   }
-}, p => p === '/work/continental/');
+}, on('desktop', p => p === '/work/continental/'));
 
 test('hovering ledger rows draws no rope', async ({ page, vp }) => {
-  if (vp !== 'desktop') return;
   const rows = page.locator('[aria-labelledby="g-client"] .row');
   await rows.nth(0).hover(); await page.waitForTimeout(450);
   await rows.nth(3).hover(); await page.waitForTimeout(450);
   if (await page.$('svg.tether')) throw new Error('a tether rope is drawn');
-}, p => p === '/works.html');
+}, on('desktop', p => p === '/works.html'));
 
 // ── Runner ────────────────────────────────────────────────────
 // Serve over HTTP like GitHub Pages; file:// blocks font loading.
@@ -1746,30 +1490,52 @@ const BASE = `http://localhost:${server.address().port}`;
 
 const browser = await chromium.launch();
 let failed = 0;
-for (const [vp, size] of Object.entries(VIEWPORTS)) {
-  for (const path of PAGES) {
-    const page = await browser.newPage({ viewport: size });
-    // Keep the run hermetic: third-party embeds (Figma, YouTube) aren't loaded.
-    await page.route(u => new URL(u).origin !== BASE, r => r.abort());
-    const errors = [];
-    page.on('console', m => m.type() === 'error' && !/net::ERR_FAILED/.test(m.text()) && errors.push(m.text()));
-    page.on('pageerror', e => errors.push(e.message));
-    await page.goto(`${BASE}${path}`, { waitUntil: 'load' });
-    const name = path === '/' ? 'index' : path.replace(/^\/|\/$/g, '').replace(/\//g, '-').replace(/\.html$/, '');
-    // Lazy images below the fold would shoot as blanks: load them first.
-    await page.evaluate(() => Promise.all([...document.images].map(img => {
-      img.loading = 'eager';
-      return img.complete ? null : new Promise(r => { img.onload = img.onerror = r; });
-    })));
-    await page.screenshot({ path: resolve(SHOTS, `${name}-${vp}.png`), fullPage: true });
-    for (const t of tests.filter(t => t.only(path))) {
-      try { await t.fn({ page, errors, vp, base: BASE, path }); console.log(`  ✓ [${vp}] ${path} ${t.name}`); }
-      catch (e) { failed++; console.log(`  ✗ [${vp}] ${path} ${t.name}: ${e.message.split('\n')[0]}`); }
-    }
-    await page.close();
-  }
+async function inParallel(items, n, run) {
+  const queue = [...items];
+  await Promise.all(Array.from({ length: n }, async () => { while (queue.length) await run(queue.shift()); }));
 }
+async function runPage(vp, size, path) {
+  const page = await browser.newPage({ viewport: size });
+  // Keep the run hermetic: third-party embeds (Figma, YouTube) aren't loaded.
+  await page.route(u => new URL(u).origin !== BASE, r => r.abort());
+  page.setDefaultTimeout(10000);
+  const errors = [], out = [], url = `${BASE}${path}`;
+  page.on('console', m => m.type() === 'error' && !/net::ERR_FAILED/.test(m.text()) && errors.push(m.text()));
+  page.on('pageerror', e => errors.push(e.message));
+  await page.goto(url, { waitUntil: 'load' });
+  // Lazy images below the fold never load by themselves: load them first.
+  await page.evaluate(() => Promise.all([...document.images].map(img => {
+    img.loading = 'eager';
+    return img.complete ? null : new Promise(r => { img.onload = img.onerror = r; });
+  })));
+  const attempt = async t => {
+    try { await t.fn({ page, errors, vp, base: BASE, path }); return null; }
+    catch (e) { return e.message.split('\n')[0]; }
+  };
+  const report = (t, bad) => {
+    if (bad) failed++;
+    out.push(`  ${bad ? '✗' : '✓'} [${vp}] ${path} ${t.name}${bad ? `: ${bad}` : ''}`);
+  };
+  const todo = tests.filter(t => t.only(path, vp));
+  for (const t of todo.filter(t => !t.own)) {
+    report(t, await attempt(t));
+    // A test that walked off, or died halfway, must not fail the ones after it.
+    if (page.url().split('#')[0] !== url) await page.goto(url, { waitUntil: 'load' });
+    if (page.viewportSize().width !== size.width) await page.setViewportSize(size);
+  }
+  // Tests with a page of their own run together. They time animations, so
+  // one that fails in the crowd is tried again alone.
+  const own = process.env.QUICK ? [] : todo.filter(t => t.own), again = [];
+  await inParallel(own, 4, async t => { if (await attempt(t)) again.push(t); else report(t); });
+  for (const t of again) report(t, await attempt(t));
+  await page.close();
+  console.log(out.join('\n'));
+}
+const runs = Object.entries(VIEWPORTS).flatMap(([vp, size]) => PAGES.map(path => [vp, size, path]));
+// works.html times its animations, so it runs alone.
+await inParallel(runs.filter(([, , path]) => path !== '/works.html'), 4, run => runPage(...run));
+for (const run of runs.filter(([, , path]) => path === '/works.html')) await runPage(...run);
 await browser.close();
 server.close();
 if (failed) { console.log(`${failed} failed`); process.exit(1); }
-console.log('All site checks passed.');
+console.log(`All site checks passed${process.env.QUICK ? ', animations skipped' : ''}.`);

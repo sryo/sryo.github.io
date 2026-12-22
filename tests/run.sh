@@ -80,6 +80,17 @@ done
 [ ! -e "$FIXTURE_DIR/work/ghost" ] || fail "stale work/ghost/ survived the rebuild"
 pass "stale work/ghost/ removed"
 
+# Each of these builds its own copy of the fixture, so they run four at a
+# time and report at the end.
+RESULTS=$(mktemp -d)
+QUEUED=0
+later() {
+    QUEUED=$((QUEUED + 1))
+    ( "$@" ) > "$RESULTS/$QUEUED" 2>&1 &
+    PIDS[$QUEUED]=$!
+    [ "$QUEUED" -le 4 ] || wait "${PIDS[$((QUEUED - 4))]}" || true
+}
+
 echo "Slug validation..."
 # Copy the fixture into a scratch dir, let the caller break it, and
 # expect the build to exit non-zero with a message naming the problem.
@@ -99,9 +110,9 @@ build_must_fail() {
         *) fail "$desc — output lacks '$expect': $out" ;;
     esac
 }
-build_must_fail "folder 'Bad Slug' rejected" "Invalid slug" \
+later build_must_fail "folder 'Bad Slug' rejected" "Invalid slug" \
     'mkdir "contents/Bad Slug" && cp contents/04-noorder/_.md "contents/Bad Slug/_.md"'
-build_must_fail "duplicate slug rejected" "duplicate slug" \
+later build_must_fail "duplicate slug rejected" "duplicate slug" \
     'mkdir contents/02-gallery/items/01-tags && cp contents/02-gallery/items/proj-a/_.md contents/02-gallery/items/01-tags/_.md'
 
 # Like build_must_fail, but the build must succeed and warn on stderr.
@@ -122,20 +133,20 @@ build_warns() {
     esac
 }
 A=contents/02-gallery/items/proj-a
-build_warns "screen over 250KB flagged" "warn: $A/_.md: screen-1.png is over 250KB" \
+later build_warns "screen over 250KB flagged" "warn: $A/_.md: screen-1.png is over 250KB" \
     "head -c 260000 /dev/zero >> $A/screen-1.png"
-build_warns "more than 3 screens flagged" "warn: $A/_.md: more than 3 screens" \
+later build_warns "more than 3 screens flagged" "warn: $A/_.md: more than 3 screens" \
     "printf '![Four](screen-1.png)\\n' >> $A/_.md"
-build_warns "screen without alt flagged" "warn: $A/_.md: image without alt" \
+later build_warns "screen without alt flagged" "warn: $A/_.md: image without alt" \
     "printf '\\n![](screen-2.png)\\n' >> $A/_.md && sed -i.bak '/shot.jpg/d' $A/_.md"
 
-build_warns "missing diagram flagged" "warn: $A/_.md: diagram nope.svg not found" \
+later build_warns "missing diagram flagged" "warn: $A/_.md: diagram nope.svg not found" \
     "sed -i.bak 's/DIAGRAM: diagram.svg/DIAGRAM: nope.svg/' $A/_.md"
-build_warns "diagram without caption flagged" "warn: $A/_.md: diagram without caption" \
+later build_warns "diagram without caption flagged" "warn: $A/_.md: diagram without caption" \
     "sed -i.bak 's/^DIAGRAM: diagram.svg.*/DIAGRAM: diagram.svg/' $A/_.md"
-build_warns "off-spec diagram flagged" "warn: $A/_.md: diagram.svg off-spec (fill #f00)" \
+later build_warns "off-spec diagram flagged" "warn: $A/_.md: diagram.svg off-spec (fill #f00)" \
     "sed -i.bak 's/fill=\"currentColor\"/fill=\"#f00\"/' $A/diagram.svg"
-build_warns "diagram with <style> flagged" "warn: $A/_.md: diagram.svg off-spec (<style)" \
+later build_warns "diagram with <style> flagged" "warn: $A/_.md: diagram.svg off-spec (<style)" \
     "sed -i.bak 's|<defs>|<style>text{}</style><defs>|' $A/diagram.svg"
 
 warned() {
@@ -344,9 +355,9 @@ sentinel_in $P "toy script loads as a module" '<script type="module" src="../../
 absent_in   $P "TOY line not in the body"     'TOY:'
 absent_in   work/proj-a/index.html "no toy script without a TOY line" 'toys/'
 T=contents/01-tags
-build_warns "missing toy flagged" "warn: $T/_.md: toy nope not found" \
+later build_warns "missing toy flagged" "warn: $T/_.md: toy nope not found" \
     "sed -i.bak 's/^TOY: demo/TOY: nope/' $T/_.md"
-build_warns "toy without a diagram flagged" "warn: $T/_.md: toy demo is not right after a diagram" \
+later build_warns "toy without a diagram flagged" "warn: $T/_.md: toy demo is not right after a diagram" \
     "sed -i.bak 's/^DIAGRAM: .*//' $T/_.md"
 
 # About sections: proj-a (2025-08-01) before proj-b (2024-05-01).
@@ -415,10 +426,10 @@ build_shows() {
         rm -rf "$tmp"; fail "$desc"
     fi
 }
-build_shows "no featured: one dated client ledger, no index" \
+later build_shows "no featured: one dated client ledger, no index" \
     'sed -i.bak "/^featured:/d" contents/03-metrics/_.md contents/04-noorder/_.md' \
     '! grep -qF "g-also" works.html && ! grep -qF "ledger featured" works.html && grep -qF "<ol class=\"ledger\">" works.html && [ "$(grep -o "class=\"row\" href=\"work/[^\"]*/\"" works.html | head -n 5 | sed -e "s|.*work/||" -e "s|/\"||" | tr "\n" " ")" = "01-tags 03-metrics 04-noorder 05-twin-a 05-twin-b " ]'
-build_warns "featured: that isn't a number flagged" "warn: 03-metrics featured: must be a positive number (top)" \
+later build_warns "featured: that isn't a number flagged" "warn: 03-metrics featured: must be a positive number (top)" \
     'sed -i.bak "s/^featured: 2/featured: top/" contents/03-metrics/_.md'
 
 # contents/front.md: headline, thesis and offers above the cases, How I
@@ -426,7 +437,7 @@ build_warns "featured: that isn't a number flagged" "warn: 03-metrics featured: 
 echo "Front page..."
 sentinel_in works.html "front: headline is the h1, the name links home" '<h1 class="name"><a class="home" href="./">Test Author</a>, fixture designer &amp; lead. Ten years, most of them leading.</h1>'
 sentinel_in works.html "front: site links beside the name" '<nav class="site" aria-label="Site"><a href="#g-client">Cases</a> <a href="work/02-gallery/">About</a> <a href="https://linkedin.com/in/test">LinkedIn</a></nav>'
-build_shows "front: the email joins the site links, short on a phone" \
+later build_shows "front: the email joins the site links, short on a phone" \
     'awk "{ print } /^kind: profile/ { print \"email: test@example.test\" }" contents/02-gallery/_.md > x && mv x contents/02-gallery/_.md' \
     'grep -qF "<a href=\"https://linkedin.com/in/test\">LinkedIn</a> <a href=\"mailto:test@example.test\"><span class=\"long\">test@example.test</span><span class=\"short\">Email</span></a></nav>" works.html'
 sentinel_in works.html "front: thesis split at its comma, last word kept with the one before" '<p class="thesis"><span class="l">If the fixtures do the building,</span> <span class="l">someone designs the&nbsp;test.</span></p>'
@@ -453,7 +464,7 @@ absent_in   works.html "front: signature glyphs don't link" 'class="sig-g" href=
 sentinel_in works.html "front: foot.js linked, deferred" '<script src="foot.js" defer></script>'
 absent_in   work/01-tags/index.html "foot.js stays off case pages" 'foot.js'
 absent_in   works.html "front: no inline footer script" '<script type="application/json"'
-build_shows "front: the email heads the signature's links" \
+later build_shows "front: the email heads the signature's links" \
     'awk "{ print } /^kind: profile/ { print \"email: test@example.test\" }" contents/02-gallery/_.md > x && mv x contents/02-gallery/_.md' \
     'grep -qF "<a class=\"sig-mail\" href=\"mailto:test@example.test\">test@<wbr>example.test</a>" works.html'
 absent_in   works.html "hidden: true leaves no row" 'Hidden case'
@@ -465,20 +476,20 @@ if awk '/g-offers/{o=NR} /g-client/{c=NR} /g-how/{h=NR} END{exit !(o && c && h &
 else
     fail "front: offers, cases and How I work out of order"
 fi
-build_must_fail "front: proof naming no case fails" "Unknown case in" \
+later build_must_fail "front: proof naming no case fails" "Unknown case in" \
     'sed -i.bak "s/^PROOF: 01-tags/PROOF: nope/" contents/front.md'
-build_must_fail "front: offer without proof fails" "needs a PROOF" \
+later build_must_fail "front: offer without proof fails" "needs a PROOF" \
     'sed -i.bak "/^PROOF: 01-tags/d" contents/front.md'
-build_shows "front: without front.md the profile heads the page" \
+later build_shows "front: without front.md the profile heads the page" \
     'rm contents/front.md' \
     'grep -qF "<h1 class=\"lead\">I make fixtures. Usually that means breaking things on purpose.</h1>" works.html && grep -qF "Ten years in. Open to" works.html && ! grep -qF "g-offers" works.html && ! grep -qF "front.js" works.html && ! grep -qF "foot.js" works.html && grep -qF "<footer class=\"contact\">" works.html'
 
 echo "Case fields..."
-build_must_fail "case without role: fails" "Missing role" \
+later build_must_fail "case without role: fails" "Missing role" \
     'grep -v "^role:" contents/01-tags/_.md > x && mv x contents/01-tags/_.md'
-build_must_fail "case without label: fails" "Missing label" \
+later build_must_fail "case without label: fails" "Missing label" \
     'grep -v "^label:" contents/01-tags/_.md > x && mv x contents/01-tags/_.md'
-build_must_fail "case without summary: fails" "Missing summary" \
+later build_must_fail "case without summary: fails" "Missing summary" \
     'grep -v "^summary:" contents/01-tags/_.md > x && mv x contents/01-tags/_.md'
 SUMMARY='Tags &amp; &lt;escapes&gt; in one line'
 sentinel_in works.html "summary is the featured line" '<span class="line">Numbers first, then the story.</span>'
@@ -486,6 +497,18 @@ sentinel_in works.html "label is the Also name, escaped" '<span class="nm" data-
 sentinel_in works.html "role rides in the Also link"  '<span class="rl"> Designer &amp; writer</span>'
 sentinel_in work/01-tags/index.html "summary is the meta description" "<meta name=\"description\" content=\"$SUMMARY\">"
 sentinel_in work/01-tags/index.html "summary is og:description"       "<meta property=\"og:description\" content=\"$SUMMARY\">"
+
+later build_must_fail "front: offer with only hidden cases fails" "only has hidden cases" \
+    'sed -i.bak "s/^PROOF:.*/PROOF: 06-hidden/" contents/front.md'
+
+echo "Broken and changed fixtures..."
+bad=0
+for n in $(seq 1 "$QUEUED"); do
+    wait "${PIDS[$n]}" || bad=$((bad + 1))
+    cat "$RESULTS/$n"
+done
+rm -rf "$RESULTS"
+[ "$bad" -eq 0 ] || fail "$bad builds went wrong"
 
 echo "Diff against expected/..."
 if diff -u "$EXPECTED" "$ACTUAL" > /dev/null; then

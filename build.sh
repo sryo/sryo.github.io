@@ -161,10 +161,14 @@ parse_frontmatter() {
 }
 
 # Sets the fm_* globals from a folder's frontmatter, with fallbacks filled.
+# The parsed fields are kept in fmc_<folder>: subshells inherit what the
+# slug check loaded, so each file is parsed once.
 load_fm() {
     local folder=$1
+    local key="fmc_${1//[^a-zA-Z0-9]/_}"
+    [ -n "${!key:-}" ] || printf -v "$key" '%s' "$(parse_frontmatter "$folder/_.md")"
     IFS=$FS read -r fm_title fm_date fm_tags fm_order fm_label fm_client fm_role fm_summary fm_link fm_kind fm_email fm_glyph fm_repo fm_featured fm_hidden \
-        < <(parse_frontmatter "$folder/_.md")
+        <<< "${!key}"
     [ -z "$fm_title" ] && fm_title=$(basename "$folder")
     [ -z "$fm_label" ] && fm_label=$(derive_label "$fm_title")
     [ -z "$fm_client" ] && fm_client=$fm_label
@@ -260,7 +264,7 @@ insert_image() {
 # "width height" of a PNG, GIF or JPEG, read from its header with od so
 # no image tools are needed. Prints nothing when unknown.
 image_size() {
-    local f=$1 off=2 i b
+    local f=$1 i b
     [ -f "$f" ] || return 0
     case "$f" in
         *.png|*.PNG)
@@ -268,15 +272,18 @@ image_size() {
         *.gif|*.GIF)
             od -An -tu1 -j6 -N4 -v "$f" | awk '{ print $1 + $2*256, $3 + $4*256 }' ;;
         *.jpg|*.jpeg|*.JPG|*.JPEG)
-            # Walk the segments to the first start-of-frame marker.
-            for ((i = 0; i < 200; i++)); do
-                read -r -a b < <(od -An -tu1 -j"$off" -N9 -v "$f" | tr -s ' \n' ' ')
-                [ "${#b[@]}" -ge 4 ] && [ "${b[0]}" = 255 ] || return 0
-                case "${b[1]}" in
-                    192|193|194|195|197|198|199|201|202|203|205|206|207)
-                        echo "$((b[7] * 256 + b[8])) $((b[5] * 256 + b[6]))"; return 0 ;;
-                esac
-                off=$((off + 2 + b[2] * 256 + b[3]))
+            # Walk the segments to the first start-of-frame marker, in the
+            # first 64 KB; a file with more before it is read whole.
+            for i in "-N65536" ""; do
+                b=$(od -An -tu1 $i -v "$f" | awk '
+                    { for (k = 1; k <= NF; k++) v[n++] = $k }
+                    END {
+                        for (p = 2; p + 8 < n && v[p] == 255; p += 2 + v[p+2] * 256 + v[p+3]) {
+                            m = v[p+1]
+                            if (m >= 192 && m <= 207 && m != 196 && m != 200 && m != 204) { print v[p+7] * 256 + v[p+8], v[p+5] * 256 + v[p+6]; exit }
+                        }
+                    }')
+                [ -n "$b" ] && { echo "$b"; return 0; }
             done ;;
     esac
     return 0
@@ -374,6 +381,11 @@ parse_markdown() {
         printf '%s' "${line#EMBED:}"
         return
     fi
+    # Plain prose skips sed: one process per line made builds slow.
+    case "$line" in
+        '#'*|'- '*|*['`*[']*) ;;
+        *) printf '%s' "$line"; return ;;
+    esac
     printf '%s' "$line" | sed -E \
         -e 's|^#### (.*)|<h4>\1</h4>|' \
         -e 's|^### (.*)|<h3>\1</h3>|' \
@@ -542,6 +554,9 @@ render_markdown_content() {
                 if [ -z "$mode" ]; then content+=$metrics; metrics=""; fi
             fi
         fi
+
+        # Only the figures are kept in this mode.
+        [ "$mode" = "metrics" ] && continue
 
         # Page mode: the first lone link before any heading moves to the
         # spec column (see lead_link), so it's not repeated in the body.
@@ -1627,22 +1642,36 @@ while IFS='|' read -r _ _ folder; do
     [ -n "$folder" ] && featured_folders+=("$folder")
 done < <(printf '%s' "$featured_keys" | LC_ALL=C sort -t'|' -k1,1n -k2,2n)
 
+# Pages don't depend on each other, so eight are written at a time.
+declare -a jobs_running=()
+finish_pages() {
+    local pid
+    for pid in ${jobs_running[@]+"${jobs_running[@]}"}; do wait "$pid" || exit 1; done
+    jobs_running=()
+}
+in_background() {
+    "$@" &
+    jobs_running+=($!)
+    [ ${#jobs_running[@]} -lt 8 ] || finish_pages
+}
+
 pager_folders=("${sorted_folders[@]}")
 i=0
 for folder in "${sorted_folders[@]}"; do
-    write_case_page "$folder" "$i" "Also"
+    in_background write_case_page "$folder" "$i" "Also"
     i=$((i + 1))
 done
 if [ -n "$profile" ]; then
-    write_case_page "$profile" -1 "Side projects"
+    in_background write_case_page "$profile" -1 "Side projects"
 fi
 # Side projects page among themselves.
 pager_folders=("${side_folders[@]}")
 i=0
 for folder in "${side_folders[@]}"; do
-    write_case_page "$folder" "$i" "" side
+    in_background write_case_page "$folder" "$i" "" side
     i=$((i + 1))
 done
+finish_pages
 
 echo "Assembling $OUTPUT_FILE..."
 
