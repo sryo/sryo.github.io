@@ -456,6 +456,9 @@ absent_in   works.html "front: no inline footer script" '<script type="applicati
 build_shows "front: the email heads the signature's links" \
     'awk "{ print } /^kind: profile/ { print \"email: test@example.test\" }" contents/02-gallery/_.md > x && mv x contents/02-gallery/_.md' \
     'grep -qF "<a class=\"sig-mail\" href=\"mailto:test@example.test\">test@<wbr>example.test</a>" works.html'
+absent_in   works.html "hidden: true leaves no row" 'Hidden case'
+[ ! -e "$FIXTURE_DIR/work/06-hidden" ] || fail "hidden: true still built a page"
+pass "hidden: true builds no page"
 absent_in   works.html "front: comments never render"  'Front page copy for works.html'
 if awk '/g-offers/{o=NR} /g-client/{c=NR} /g-how/{h=NR} END{exit !(o && c && h && o < c && c < h)}' "$ACTUAL"; then
     pass "front: offers above the featured cases, How I work below them"

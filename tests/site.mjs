@@ -313,6 +313,10 @@ const CV = {
   lavoz: [2017, 'UX researcher and product designer'],
   infoxel: [2016, 'Product designer'],
 };
+// hidden: true in a case's frontmatter takes it off the site.
+for (const slug of Object.keys(CV)) {
+  if (/^hidden: *true$/m.test(readFileSync(resolve(ROOT, 'contents', slug, '_.md'), 'utf8').split('\n---')[0])) delete CV[slug];
+}
 const CV_PENDING = [];
 const CV_DONE = p => CASE(p) && !CV_PENDING.includes(slugOf(p));
 const CLIENT_ROWS = Object.keys(CV);

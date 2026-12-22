@@ -134,12 +134,13 @@ html_escape() {
 #   glyph     "colour" keeps a colour glyph and skips the glyph check
 #   repo      side projects: the spec's Code row
 #   featured  client cases: a positive number; the rest go to Also
+#   hidden    client cases: "true" builds no page and no row
 # Cases must set label, role and summary (see require_fields).
 
 # Emits the fields above, $FS-separated; missing ones are empty.
 parse_frontmatter() {
     awk '
-    BEGIN { n = split("title date tags order label client role summary link kind email glyph repo featured", keys, " ") }
+    BEGIN { n = split("title date tags order label client role summary link kind email glyph repo featured hidden", keys, " ") }
     NR==1 && /^---$/ { in_fm=1; next }
     in_fm && /^---$/ { exit }
     in_fm && match($0, /^[a-z]+:[[:space:]]*/) {
@@ -162,7 +163,7 @@ parse_frontmatter() {
 # Sets the fm_* globals from a folder's frontmatter, with fallbacks filled.
 load_fm() {
     local folder=$1
-    IFS=$FS read -r fm_title fm_date fm_tags fm_order fm_label fm_client fm_role fm_summary fm_link fm_kind fm_email fm_glyph fm_repo fm_featured \
+    IFS=$FS read -r fm_title fm_date fm_tags fm_order fm_label fm_client fm_role fm_summary fm_link fm_kind fm_email fm_glyph fm_repo fm_featured fm_hidden \
         < <(parse_frontmatter "$folder/_.md")
     [ -z "$fm_title" ] && fm_title=$(basename "$folder")
     [ -z "$fm_label" ] && fm_label=$(derive_label "$fm_title")
@@ -1160,6 +1161,16 @@ proof_folder() {
     return 0
 }
 
+# A PROOF line's slugs, space-separated, without the hidden cases.
+visible_slugs() {
+    local slug out=""
+    for slug in ${1//,/ }; do
+        load_fm "$(proof_folder "$slug")"
+        [ "$fm_hidden" = "true" ] || out+="${out:+ }$slug"
+    done
+    printf '%s' "$out"
+}
+
 # Every offer needs a PROOF line, and every slug on it a page. Runs before
 # anything is written, so a typo stops the build instead of a dead link.
 check_front() {
@@ -1177,6 +1188,10 @@ check_front() {
                 return 1
             fi
         done
+        if [ -z "$(visible_slugs "$proof")" ]; then
+            friendly_message "Build stopped: $FRONT_FILE offer \"$kicker\" only has hidden cases" "Add a visible case to its PROOF: line."
+            return 1
+        fi
     done < <(front_offers)
 }
 
@@ -1234,11 +1249,10 @@ render_front() {
             k=$((k + 1))
             IFS=$FS read -r kicker line proof <<< "$line"
             links=""
-            IFS=',' read -ra slugs <<< "$proof"
+            IFS=' ' read -ra slugs <<< "$(visible_slugs "$proof")"
             # "A", "A and B", "A, B and C".
             for i in "${!slugs[@]}"; do
-                slug=${slugs[$i]//[[:space:]]/}
-                slugs[$i]=$slug
+                slug=${slugs[$i]}
                 folder=$(proof_folder "$slug")
                 load_fm "$folder"
                 if [ "$i" -gt 0 ]; then
@@ -1579,7 +1593,7 @@ for folder in "$CONTENT_DIR"*/; do
     load_fm "$folder"
     if [ "$fm_kind" = "profile" ] && [ -z "$profile" ]; then
         profile=$folder
-    else
+    elif [ "$fm_hidden" != "true" ]; then
         cases+=("$folder")
     fi
 done
