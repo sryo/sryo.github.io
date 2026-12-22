@@ -587,7 +587,7 @@
     // page's end. Leave only once it is nearly gone below.
     new IntersectionObserver(function (es) {
         var en = es[0];
-        var above = !en.isIntersecting && en.boundingClientRect.bottom <= 0;
+        var above = en.boundingClientRect.top < 0;
         if ((en.intersectionRatio >= 0.4 || above) && !reduce) { if (t < END) dir = 1; }
         else if (en.intersectionRatio < 0.15 && en.boundingClientRect.top > 0 && !reduce) { if (t > 0) dir = -1; }
         kick();
